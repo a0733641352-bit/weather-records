@@ -175,5 +175,5 @@ async def health():
 async def records():
     age_ok = CACHE["at"] and dt.datetime.now(dt.timezone.utc) - CACHE["at"] < dt.timedelta(hours=6)
     text = CACHE["text"] if age_ok else "הנתונים בטעינה, נסו שוב בעוד דקה"
-    # בסיום ההשמעה חוזרים שלוחה אחת אחורה
-    return f"id_list_message=t-{text}&go_to_folder=.."
+    # המעבר בסיום מוגדר בשלוחה (api_end_goto)
+    return f"id_list_message=t-{text}"
