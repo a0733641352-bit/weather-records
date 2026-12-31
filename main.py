@@ -3,6 +3,7 @@
 import asyncio
 import datetime as dt
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,6 +19,32 @@ AGENT = "weather-records/1.0 (https://github.com/a0733641352-bit/weather-records
 
 # שם|קו רוחב|קו אורך, שורה לכל יישוב
 PLACES = Path(__file__).with_name("places.txt").read_text(encoding="utf-8").strip()
+
+# כל אזורי ההתרעה של פיקוד העורף עם קואורדינטות (מתוך eladnava/pikud-haoref-api)
+ALL_URL = ("https://raw.githubusercontent.com/eladnava/pikud-haoref-api/"
+           "68aef3e65ce95df0d34f43610a6b212456a73051/cities.json")
+
+
+def merge_places(base: str, cities: list) -> str:
+    """מוסיף ליישובים שבקובץ את שאר היישובים, בלי כפילויות ואזורי תעשייה."""
+    lines = base.splitlines()
+    names = {line.split("|")[0] for line in lines}
+    spots = {tuple(round(float(v), 2) for v in line.split("|")[1:]) for line in lines}
+    for c in cities:
+        if not c.get("lat") or not c.get("lng") or "תעשי" in c["name"]:
+            continue
+        name = c["name"].split(" - ")[0]
+        name = re.sub(r"[\"'׳״.()]", "", name)
+        name = " ".join(re.sub(r"[-,&=/]", " ", name).split())
+        spot = (round(c["lat"], 2), round(c["lng"], 2))
+        if name in names or spot in spots:
+            continue
+        names.add(name)
+        spots.add(spot)
+        # MET Norway מקבל עד 4 ספרות אחרי הנקודה
+        lines.append(f"{name}|{c['lat']:.4f}|{c['lng']:.4f}")
+    return "\n".join(lines)
+
 
 ONES_F = ",אחת,שתיים,שלוש,ארבע,חמש,שש,שבע,שמונה,תשע,עשר,אחת עשרה,שתים עשרה,שלוש עשרה,ארבע עשרה,חמש עשרה,שש עשרה,שבע עשרה,שמונה עשרה,תשע עשרה".split(",")
 ONES_M = ",אחד,שניים,שלושה,ארבעה,חמישה,שישה,שבעה,שמונה,תשעה,עשרה,אחד עשר,שנים עשר,שלושה עשר,ארבעה עשר,חמישה עשר,שישה עשר,שבעה עשר,שמונה עשר,תשעה עשר".split(",")
@@ -100,6 +127,8 @@ async def fetch_all(client: httpx.AsyncClient) -> list:
     async def one(line):
         name, lat, lon = line.split("|")
         async with limit:
+            # עד 16 בקשות בשנייה (המגבלה של MET Norway היא 20)
+            await asyncio.sleep(0.25)
             try:
                 r = await client.get(URL, params={"lat": lat, "lon": lon})
                 r.raise_for_status()
@@ -108,7 +137,15 @@ async def fetch_all(client: httpx.AsyncClient) -> list:
                 log.warning("failed: %s", name, exc_info=True)
                 return None
 
-    lines = PLACES.splitlines()
+    places = PLACES
+    try:
+        r = await client.get(ALL_URL)
+        r.raise_for_status()
+        places = merge_places(PLACES, r.json())
+    except Exception:
+        log.warning("full list unavailable, using places.txt", exc_info=True)
+    lines = places.splitlines()
+    log.info("checking %d places", len(lines))
     data = [d for d in await asyncio.gather(*(one(line) for line in lines)) if d]
     # תקלה ביישוב בודד לא עוצרת הכל, אבל נדרש רוב היישובים
     if len(data) < len(lines) * 0.8:
