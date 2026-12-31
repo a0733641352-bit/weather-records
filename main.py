@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -15,42 +16,8 @@ TZ = ZoneInfo("Asia/Jerusalem")
 URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 AGENT = "weather-records/1.0 (https://github.com/a0733641352-bit/weather-records)"
 
-# שם|קו רוחב|קו אורך
-PLACES = """החרמון|33.416|35.857
-מטולה|33.28|35.58
-קריית שמונה|33.207|35.57
-קצרין|32.99|35.69
-צפת|32.965|35.496
-טבריה|32.79|35.53
-כרמיאל|32.914|35.292
-נהריה|33.0|35.095
-חיפה|32.794|34.99
-עפולה|32.61|35.29
-בית שאן|32.5|35.5
-חדרה|32.434|34.919
-נתניה|32.332|34.856
-בני ברק|32.084|34.834
-תל אביב|32.085|34.782
-אלעד|32.052|34.951
-ראשון לציון|31.973|34.789
-אריאל|32.106|35.17
-מודיעין עילית|31.93|35.04
-ירושלים|31.768|35.214
-בית שמש|31.731|34.989
-ביתר עילית|31.696|35.116
-חברון|31.53|35.098
-אשדוד|31.804|34.655
-אשקלון|31.669|34.571
-קריית גת|31.61|34.764
-באר שבע|31.253|34.791
-ערד|31.26|35.21
-עין גדי|31.46|35.39
-נווה זוהר|31.15|35.36
-דימונה|31.07|35.03
-מצפה רמון|30.61|34.8
-עין יהב|30.67|35.2
-יטבתה|29.89|35.06
-אילת|29.558|34.952"""
+# שם|קו רוחב|קו אורך, שורה לכל יישוב
+PLACES = Path(__file__).with_name("places.txt").read_text(encoding="utf-8").strip()
 
 ONES_F = ",אחת,שתיים,שלוש,ארבע,חמש,שש,שבע,שמונה,תשע,עשר,אחת עשרה,שתים עשרה,שלוש עשרה,ארבע עשרה,חמש עשרה,שש עשרה,שבע עשרה,שמונה עשרה,תשע עשרה".split(",")
 ONES_M = ",אחד,שניים,שלושה,ארבעה,חמישה,שישה,שבעה,שמונה,תשעה,עשרה,אחד עשר,שנים עשר,שלושה עשר,ארבעה עשר,חמישה עשר,שישה עשר,שבעה עשר,שמונה עשר,תשעה עשר".split(",")
@@ -133,11 +100,20 @@ async def fetch_all(client: httpx.AsyncClient) -> list:
     async def one(line):
         name, lat, lon = line.split("|")
         async with limit:
-            r = await client.get(URL, params={"lat": lat, "lon": lon})
-            r.raise_for_status()
-            return summarize(name, r.json())
+            try:
+                r = await client.get(URL, params={"lat": lat, "lon": lon})
+                r.raise_for_status()
+                return summarize(name, r.json())
+            except Exception:
+                log.warning("failed: %s", name, exc_info=True)
+                return None
 
-    return await asyncio.gather(*(one(line) for line in PLACES.splitlines()))
+    lines = PLACES.splitlines()
+    data = [d for d in await asyncio.gather(*(one(line) for line in lines)) if d]
+    # תקלה ביישוב בודד לא עוצרת הכל, אבל נדרש רוב היישובים
+    if len(data) < len(lines) * 0.8:
+        raise RuntimeError(f"only {len(data)} of {len(lines)} places")
+    return data
 
 
 CACHE = {"text": None, "at": None}
